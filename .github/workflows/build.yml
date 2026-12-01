@@ -1,0 +1,46 @@
+name: Build and publish Windows EXE
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: false
+      - name: Test
+        run: go test -v ./...
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED='0'
+          go build -trimpath -ldflags '-s -w -H=windowsgui' -o GitHub-Update-Manager.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          (Get-FileHash GitHub-Update-Manager.exe -Algorithm SHA256).Hash.ToLower() + '  GitHub-Update-Manager.exe' | Out-File -Encoding ascii SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitHub-Update-Manager-win-x64
+          path: |
+            GitHub-Update-Manager.exe
+            SHA256.txt
+      - name: Publish new version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $line = Get-Content main.go | Where-Object { $_ -match '^const version = "([0-9]+\.[0-9]+\.[0-9]+)"$' }
+          if (-not $line) { throw 'Invalid version' }
+          $tag = 'v' + [regex]::Match($line,'"([0-9.]+)"').Groups[1].Value
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Host 'Release already exists; increment version to publish'; exit 0 }
+          gh release create $tag GitHub-Update-Manager.exe SHA256.txt --target $env:GITHUB_SHA --title "GitHub Update Manager $tag" --generate-notes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
